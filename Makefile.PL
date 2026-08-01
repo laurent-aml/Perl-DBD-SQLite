@@ -320,6 +320,30 @@ if ($^O eq 'solaris' && $Config{gccversion}) {
 	push @CCFLAGS, "-std=gnu99";
 }
 
+# perlmulticore (sqlite_multicore): blocking sqlite3 calls may run on another
+# thread while the perl interpreter is released, so SQLite has to be built
+# thread-safe whatever the perl's threading.  THREADSAFE=2 (multi-thread) is
+# enough, as long as a single connection is never used by two threads at once.
+#
+# SQLITE_THREADSAFE rather than the bare THREADSAFE: sqlite3.c only falls back
+# to the legacy name when SQLITE_THREADSAFE is undefined, so this wins over any
+# -DTHREADSAFE set above by its own rule, instead of by being last on the
+# command line - which also stopped the compiler warning that it redefined a
+# macro.
+push @CC_DEFINE, '-DSQLITE_THREADSAFE=2';
+
+# The threading flags themselves belong to the toolchain, and only gcc and clang
+# spell them this way: MSVC has no -pthread, Sun Studio wants -mt, and a
+# threaded perl already carries whatever its platform needs in ccflags.  Where
+# pthread lives in libc - macOS, Android's bionic - -pthread at the link step
+# resolves to nothing, which is why no -lpthread is named here: on those
+# platforms there may be no such library to find.
+if ( $Config{ccflags} !~ /-pthread\b|_REENTRANT/
+     and ( $Config{gccversion} or $Config{cc} =~ /\b(?:gcc|clang)/ ) ) {
+	push @CCFLAGS,   '-pthread';
+	push @LDDLFLAGS, '-pthread';
+}
+
 my %CC_OPTIONS = (
 	INC          => join( ' ', @CC_INC    ),
 	DEFINE       => join( ' ', @CC_DEFINE ),

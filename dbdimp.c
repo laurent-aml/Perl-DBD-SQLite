@@ -37,7 +37,7 @@ DBISTATE_DECLARE;
 
 #define sqlite_error(h,rc,what) _sqlite_error(aTHX_ __FILE__, __LINE__, h, rc, what)
 #define sqlite_trace(h,xxh,level,what) if ( DBIc_TRACE_LEVEL((imp_xxh_t*)xxh) >= level ) _sqlite_trace(aTHX_ __FILE__, __LINE__, h, (imp_xxh_t*)xxh, what)
-#define sqlite_exec(h,sql) _sqlite_exec(aTHX_ h, imp_dbh->db, sql)
+#define sqlite_exec(h,sql) _sqlite_exec(aTHX_ h, imp_dbh, sql)
 #define sqlite_open(dbname,db) _sqlite_open(aTHX_ dbh, dbname, db, 0, 0)
 #define sqlite_open2(dbname,db,flags,extended) _sqlite_open(aTHX_ dbh, dbname, db, flags, extended)
 #define _isspace(c) (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f')
@@ -187,12 +187,21 @@ dbd_sqlite_step(imp_dbh_t *imp_dbh, sqlite3_stmt *stmt)
 }
 
 int
-_sqlite_exec(pTHX_ SV *h, sqlite3 *db, const char *sql)
+_sqlite_exec(pTHX_ SV *h, imp_dbh_t *imp_dbh, const char *sql)
 {
     int rc;
     char *errmsg;
 
-    rc = sqlite3_exec(db, sql, NULL, NULL, &errmsg);
+    /* like dbd_sqlite_step: release the interpreter for the (possibly
+     * blocking) exec when this handle opted in and has no perl callbacks
+     * that sqlite could invoke - e.g. a commit/update hook - mid-exec. */
+    if (imp_dbh->allow_multicore) {
+        perlinterp_release();
+        rc = sqlite3_exec(imp_dbh->db, sql, NULL, NULL, &errmsg);
+        perlinterp_acquire();
+    } else {
+        rc = sqlite3_exec(imp_dbh->db, sql, NULL, NULL, &errmsg);
+    }
     if ( rc != SQLITE_OK ) {
         sqlite_error(h, rc, errmsg);
         if (errmsg) sqlite3_free(errmsg);

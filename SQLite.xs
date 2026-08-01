@@ -2,6 +2,8 @@
 
 #include "SQLiteXS.h"
 
+#include "perlmulticore.h"
+
 DBISTATE_DECLARE;
 
 MODULE = DBD::SQLite          PACKAGE = DBD::SQLite::db
@@ -9,6 +11,7 @@ MODULE = DBD::SQLite          PACKAGE = DBD::SQLite::db
 PROTOTYPES: DISABLE
 
 BOOT:
+    perlmulticore_support(); /* advertise perlmulticore support, see sqlite_multicore */
     init_cxt();
     sv_setpv(get_sv("DBD::SQLite::sqlite_version",        TRUE|GV_ADDMULTI), SQLITE_VERSION);
     sv_setiv(get_sv("DBD::SQLite::sqlite_version_number", TRUE|GV_ADDMULTI), SQLITE_VERSION_NUMBER);

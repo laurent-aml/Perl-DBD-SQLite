@@ -63,6 +63,7 @@ sub driver {
         DBD::SQLite::db->install_method('sqlite_get_autocommit');
         DBD::SQLite::db->install_method('sqlite_txn_state');
         DBD::SQLite::db->install_method('sqlite_error_offset');
+        DBD::SQLite::db->install_method('sqlite_multicore_guard');
 
         $methods_are_installed++;
     }
@@ -251,6 +252,48 @@ sub ping {
 
     return 0 if $file && !-f $file;
     return $dbh->FETCH('Active') ? 1 : 0;
+}
+
+# Temporarily turn sqlite_multicore on (or to $on) for the current scope, and
+# return a guard object that restores the previous setting when it is destroyed.
+# Intended for enabling multicore around specific queries:
+#     { my $g = $dbh->sqlite_multicore_guard; ...queries...; }  # reverted here
+sub sqlite_multicore_guard {
+    my $dbh = shift;
+    my $on  = @_ ? ($_[0] ? 1 : 0) : 1;
+    # Installed via install_method, so $dbh here is the inner handle: plain
+    # $dbh->{sqlite_multicore} hash access does NOT dispatch to the driver
+    # (FETCH returns undef), so use the explicit FETCH/STORE methods, which
+    # work on both inner and outer handles.
+    my $old = $dbh->FETCH('sqlite_multicore') ? 1 : 0;
+    $dbh->STORE('sqlite_multicore', $on);
+    return DBD::SQLite::db::MulticoreGuard->new($dbh, $old);
+}
+
+{
+    package # hide from PAUSE
+        DBD::SQLite::db::MulticoreGuard;
+
+    use Scalar::Util ();
+
+    sub new {
+        my ($class, $dbh, $old) = @_;
+        my $self = bless { old => $old }, $class;
+        $self->{dbh} = $dbh;
+        Scalar::Util::weaken($self->{dbh}); # don't keep the dbh alive, and cope
+                                            # with it being destroyed first
+        return $self;
+    }
+
+    sub DESTROY {
+        my $self = $_[0];
+        my $dbh  = $self->{dbh};
+        # $dbh is the (inner) handle captured in the guarded method, so use the
+        # explicit FETCH/STORE methods rather than hash access (see new()).
+        return unless $dbh && $dbh->FETCH('Active'); # gone or disconnected
+        local ($@, $!);
+        eval { $dbh->STORE('sqlite_multicore', $self->{old}) };
+    }
 }
 
 sub quote {
@@ -1748,6 +1791,22 @@ to handles that run plain SQL, or toggle it off around the offending calls:
 
 You must also ensure a given handle is not used from more than one thread at
 the same time, exactly as with any other threaded use of DBI.
+
+Since the safe pattern is usually "enable it only around a specific block of
+plain-SQL queries", there is a convenience method, C<sqlite_multicore_guard>,
+that does exactly that and reverts automatically:
+
+  {
+      my $guard = $dbh->sqlite_multicore_guard; # turn sqlite_multicore on here
+      $sth->execute(@args);                      # runs with multicore enabled
+      ...
+  } # $guard goes out of scope -> previous sqlite_multicore setting restored
+
+It saves the current setting, turns C<sqlite_multicore> on (or to the boolean
+you pass, e.g. C<< $dbh->sqlite_multicore_guard(0) >> to force it off), and
+returns a guard object; when that object is destroyed - normally at the end of
+the enclosing scope - the previous setting is restored. Guards nest correctly,
+so it is safe to use in nested scopes.
 
 =back
 

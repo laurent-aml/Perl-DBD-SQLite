@@ -1722,6 +1722,33 @@ If set to true, DBD::SQLite uses extended result codes where appropriate
 If set to true, language features that allow ordinary SQL to deliberately
 corrupt the database file are prohibited.
 
+=item sqlite_multicore
+
+If set to a true value, DBD::SQLite releases the Perl interpreter for the
+duration of blocking SQLite calls (statement preparation and execution),
+using the C<perlmulticore> protocol. Under a provider such as
+L<Coro::Multicore> this lets the query run in a separate thread while other
+threads keep running, so that several database handles can execute queries
+concurrently. With no C<perlmulticore> provider loaded it has no effect.
+
+This is off by default and B<opt-in>, because while the interpreter is
+released the executing statement must not call back into Perl. In practice
+that means you may only enable it on a handle whose queries do B<not> invoke
+Perl-side callbacks - user functions or aggregates (including the built-in
+C<REGEXP> operator), collations, hooks, an authorizer, virtual tables, or a
+Perl FTS3 tokenizer - I<while> C<sqlite_multicore> is on. Enabling it and then
+running such a query has undefined behaviour (typically a crash), so keep it
+to handles that run plain SQL, or toggle it off around the offending calls:
+
+  my $dbh = DBI->connect("dbi:SQLite:dbname=$file", "", "",
+                         { sqlite_multicore => 1 });
+
+  # ... or per handle at runtime:
+  $dbh->{sqlite_multicore} = 1;
+
+You must also ensure a given handle is not used from more than one thread at
+the same time, exactly as with any other threaded use of DBI.
+
 =back
 
 =head2 Statement Handle Attributes

@@ -19,6 +19,7 @@ LICENSE
 Makefile.PL
 MANIFEST			This list of files
 MANIFEST.SKIP
+perlmulticore.h
 ppport.h
 README
 SQLite.xs
@@ -91,6 +92,7 @@ t/63_param_values.t
 t/64_limit.t
 t/65_db_config.t
 t/66_get_autocommit.t
+t/68_multicore.t
 t/cookbook_variance.t
 t/lib/SQLiteTest.pm
 t/rt_106151_outermost_savepoint.t

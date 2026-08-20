@@ -5,6 +5,11 @@
 
 #include "SQLiteXS.h"
 
+/* perlmulticore support: lets blocking sqlite3 calls run in a separate thread
+ * (e.g. under Coro::Multicore) while other perl threads keep running. the
+ * release/acquire calls are no-ops unless a perlmulticore provider is loaded. */
+#include "perlmulticore.h"
+
 START_MY_CXT;
 
 DBISTATE_DECLARE;
@@ -159,6 +164,26 @@ _sqlite_error(pTHX_ char *file, int line, SV *h, int rc, const char *what)
             rc, what, file, line
         );
     }
+}
+
+/* Run sqlite3_step with the perl interpreter released when it is safe to do
+ * so - i.e. when this handle has no perl callbacks (functions, collations,
+ * hooks, authorizer, virtual tables, ...) that sqlite could invoke mid-step.
+ * Under a perlmulticore provider such as Coro::Multicore this runs the step in
+ * a separate thread so other threads keep running; with no provider loaded
+ * perlinterp_release/acquire are no-ops and this is a plain sqlite3_step. */
+static int
+dbd_sqlite_step(imp_dbh_t *imp_dbh, sqlite3_stmt *stmt)
+{
+    int rc;
+    if (imp_dbh->allow_multicore) {
+        perlinterp_release();
+        rc = sqlite3_step(stmt);
+        perlinterp_acquire();
+    } else {
+        rc = sqlite3_step(stmt);
+    }
+    return rc;
 }
 
 int
@@ -548,6 +573,12 @@ sqlite_db_login6(SV *dbh, imp_dbh_t *imp_dbh, char *dbname, char *user, char *pa
     imp_dbh->stmt_list                 = NULL;
     imp_dbh->began_transaction         = FALSE;
     imp_dbh->prefer_numeric_type       = FALSE;
+    imp_dbh->allow_multicore           = FALSE; /* opt-in, see sqlite_multicore */
+
+    if (hv && hv_exists(hv, "sqlite_multicore", 16)) {
+        val = hv_fetch(hv, "sqlite_multicore", 16, 0);
+        imp_dbh->allow_multicore = (val && SvOK(*val)) ? !(!SvTRUE(*val)) : FALSE;
+    }
 
     sqlite3_busy_timeout(imp_dbh->db, SQL_TIMEOUT);
 
@@ -846,6 +877,10 @@ sqlite_db_STORE_attrib(SV *dbh, imp_dbh_t *imp_dbh, SV *keysv, SV *valuesv)
         imp_dbh->prefer_numeric_type = !(! SvTRUE(valuesv));
         return TRUE;
     }
+    if (strEQ(key, "sqlite_multicore")) {
+        imp_dbh->allow_multicore = !(! SvTRUE(valuesv));
+        return TRUE;
+    }
 
     if (strEQ(key, "sqlite_string_mode")) {
         dbd_sqlite_string_mode_t string_mode = _extract_sqlite_string_mode_from_sv(aTHX_ valuesv);
@@ -910,6 +945,9 @@ sqlite_db_FETCH_attrib(SV *dbh, imp_dbh_t *imp_dbh, SV *keysv)
    }
    if (strEQ(key, "sqlite_prefer_numeric_type")) {
        return sv_2mortal(newSViv(imp_dbh->prefer_numeric_type ? 1 : 0));
+   }
+   if (strEQ(key, "sqlite_multicore")) {
+       return sv_2mortal(newSViv(imp_dbh->allow_multicore ? 1 : 0));
    }
 
    if (strEQ(key, "sqlite_string_mode")) {
@@ -983,7 +1021,13 @@ sqlite_st_prepare_sv(SV *sth, imp_sth_t *imp_sth, SV *sv_statement, SV *attribs)
     croak_if_db_is_null();
 
     /* COMPAT: sqlite3_prepare_v2 is only available for 3003009 or newer */
-    rc = sqlite3_prepare_v2(imp_dbh->db, statement, -1, &(imp_sth->stmt), &extra);
+    if (imp_dbh->allow_multicore) {
+        perlinterp_release();
+        rc = sqlite3_prepare_v2(imp_dbh->db, statement, -1, &(imp_sth->stmt), &extra);
+        perlinterp_acquire();
+    } else {
+        rc = sqlite3_prepare_v2(imp_dbh->db, statement, -1, &(imp_sth->stmt), &extra);
+    }
     if (rc != SQLITE_OK) {
         sqlite_error(sth, rc, sqlite3_errmsg(imp_dbh->db));
         if (imp_sth->stmt) {
@@ -1164,7 +1208,7 @@ sqlite_st_execute(SV *sth, imp_sth_t *imp_sth)
 
     sqlite_trace(sth, imp_sth, 3, form("Execute returned %d cols", DBIc_NUM_FIELDS(imp_sth)));
     if (DBIc_NUM_FIELDS(imp_sth) == 0) {
-        while ((imp_sth->retval = sqlite3_step(imp_sth->stmt)) != SQLITE_DONE) {
+        while ((imp_sth->retval = dbd_sqlite_step(imp_dbh, imp_sth->stmt)) != SQLITE_DONE) {
             if (imp_sth->retval == SQLITE_ROW) {
                 continue;
             }
@@ -1191,7 +1235,7 @@ sqlite_st_execute(SV *sth, imp_sth_t *imp_sth)
         return imp_sth->nrow;
     }
 
-    imp_sth->retval = sqlite3_step(imp_sth->stmt);
+    imp_sth->retval = dbd_sqlite_step(imp_dbh, imp_sth->stmt);
     switch (imp_sth->retval) {
         case SQLITE_ROW:
         case SQLITE_DONE:
@@ -1316,7 +1360,7 @@ sqlite_st_fetch(SV *sth, imp_sth_t *imp_sth)
         SvSETMAGIC(AvARRAY(av)[i]);
     }
 
-    imp_sth->retval = sqlite3_step(imp_sth->stmt);
+    imp_sth->retval = dbd_sqlite_step(imp_dbh, imp_sth->stmt);
 
     return av;
 }

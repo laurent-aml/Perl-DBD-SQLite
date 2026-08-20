@@ -105,6 +105,7 @@ struct imp_dbh_st {
     stmt_list_s * stmt_list;
     bool began_transaction;
     bool prefer_numeric_type;
+    bool allow_multicore; /* release the interp around blocking sqlite3 calls */
 };
 
 /* Statement Handle */
